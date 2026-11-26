@@ -1,0 +1,1213 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Госзакупки Хабаровского края</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #1a1a2e;
+    font-family: 'Courier New', monospace;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    color: #fff;
+    padding: 20px;
+  }
+  .console {
+    background: #2d2d44;
+    border: 8px solid #4a4a6a;
+    border-radius: 12px;
+    padding: 20px;
+    box-shadow: 0 0 40px rgba(100, 100, 200, 0.3);
+  }
+  .screen {
+    background: #000;
+    border: 4px solid #1a1a2e;
+    position: relative;
+  }
+  canvas { display: block; image-rendering: pixelated; }
+  .title {
+    text-align: center;
+    color: #ffd700;
+    font-size: 18px;
+    margin-bottom: 10px;
+    text-shadow: 2px 2px #ff0066;
+    letter-spacing: 2px;
+  }
+  .controls {
+    margin-top: 15px;
+    text-align: center;
+    font-size: 12px;
+    color: #aaa;
+    line-height: 1.6;
+  }
+  .controls span { color: #ffd700; }
+</style>
+</head>
+<body>
+<div class="console">
+  <div class="title">★ ГОСЗАКУПКИ ХАБАРОВСКОГО КРАЯ ★</div>
+  <div class="screen">
+    <canvas id="game" width="800" height="450"></canvas>
+  </div>
+  <div class="controls">
+    <span>←→</span> движение | <span>ПРОБЕЛ/↑</span> прыжок | <span>Z</span> бросить документ | <span>M</span> звук вкл/выкл<br>
+    УФАС — убей документом или прыжком сверху | Жалобщики — ТОЛЬКО прыжком сверху!<br>
+    Собирай монеты на полочках, победи БОССА — Комитет Госзаказа!
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+
+const W = canvas.width, H = canvas.height;
+const GRAVITY = 0.6;
+const GROUND_Y = H - 60;
+
+// ============================================
+// 🔊 ЗВУКОВАЯ СИСТЕМА (Web Audio API)
+// ============================================
+const Sound = {
+  ctx: null,
+  masterGain: null,
+  musicGain: null,
+  sfxGain: null,
+  muted: false,
+  musicPlaying: false,
+  musicTimer: null,
+  initialized: false,
+
+  init() {
+    if (this.initialized) return;
+    try {
+      this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.value = 0.5;
+      this.masterGain.connect(this.ctx.destination);
+
+      this.musicGain = this.ctx.createGain();
+      this.musicGain.gain.value = 0.15;
+      this.musicGain.connect(this.masterGain);
+
+      this.sfxGain = this.ctx.createGain();
+      this.sfxGain.gain.value = 0.4;
+      this.sfxGain.connect(this.masterGain);
+
+      this.initialized = true;
+    } catch (e) {
+      console.warn('Audio not supported', e);
+    }
+  },
+
+  // Проиграть ноту
+  playNote(freq, duration, type = 'square', gainNode = null, startTime = 0, volume = 1) {
+    if (!this.initialized || this.muted) return;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = type;
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0, this.ctx.currentTime + startTime);
+    gain.gain.linearRampToValueAtTime(volume, this.ctx.currentTime + startTime + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + startTime + duration);
+    osc.connect(gain);
+    gain.connect(gainNode || this.sfxGain);
+    osc.start(this.ctx.currentTime + startTime);
+    osc.stop(this.ctx.currentTime + startTime + duration + 0.05);
+  },
+
+  // Звук монетки — два высоких "динь"
+  coin() {
+    this.playNote(988, 0.08, 'square', null, 0, 0.5);     // B5
+    this.playNote(1319, 0.15, 'square', null, 0.06, 0.5); // E6
+  },
+
+  // Прыжок — частота растёт
+  jump() {
+    if (!this.initialized || this.muted) return;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(300, this.ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(700, this.ctx.currentTime + 0.12);
+    gain.gain.setValueAtTime(0.3, this.ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + 0.15);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start();
+    osc.stop(this.ctx.currentTime + 0.15);
+  },
+
+  // Бросок документа — свист вниз
+  shoot() {
+    if (!this.initialized || this.muted) return;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(900, this.ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(200, this.ctx.currentTime + 0.15);
+    gain.gain.setValueAtTime(0.2, this.ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + 0.15);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start();
+    osc.stop(this.ctx.currentTime + 0.15);
+  },
+
+  // Попадание документа во врага
+  hit() {
+    this.playNote(220, 0.1, 'square', null, 0, 0.4);
+    this.playNote(110, 0.15, 'square', null, 0.05, 0.4);
+    // Шум
+    if (!this.initialized || this.muted) return;
+    const bufferSize = this.ctx.sampleRate * 0.1;
+    const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) data[i] = (Math.random() * 2 - 1) * (1 - i/bufferSize);
+    const noise = this.ctx.createBufferSource();
+    const gain = this.ctx.createGain();
+    noise.buffer = buffer;
+    gain.gain.value = 0.15;
+    noise.connect(gain);
+    gain.connect(this.sfxGain);
+    noise.start();
+  },
+
+  // Прыжок на врага сверху
+  stomp() {
+    this.playNote(150, 0.08, 'square', null, 0, 0.5);
+    this.playNote(80, 0.15, 'square', null, 0.05, 0.5);
+  },
+
+  // Урон от УФАС
+  hurt() {
+    this.playNote(440, 0.1, 'square', null, 0, 0.4);
+    this.playNote(220, 0.15, 'square', null, 0.1, 0.4);
+    this.playNote(110, 0.2, 'square', null, 0.2, 0.4);
+  },
+
+  // Жалоба
+  complaint() {
+    this.playNote(330, 0.15, 'sawtooth', null, 0, 0.4);
+    this.playNote(277, 0.2, 'sawtooth', null, 0.15, 0.4);
+  },
+
+  // Попадание по боссу
+  bossHit() {
+    this.playNote(180, 0.1, 'square', null, 0, 0.5);
+    this.playNote(90, 0.2, 'square', null, 0.05, 0.5);
+  },
+
+  // Смерть босса — победная фанфара
+  bossDeath() {
+    const notes = [523, 659, 784, 1047, 1319]; // C E G C E
+    notes.forEach((f, i) => this.playNote(f, 0.2, 'square', null, i * 0.1, 0.5));
+  },
+
+  // Game Over — нисходящая минорная
+  gameOver() {
+    const notes = [440, 415, 392, 349, 330, 262]; // A Ab G F E C
+    notes.forEach((f, i) => this.playNote(f, 0.3, 'triangle', null, i * 0.2, 0.5));
+  },
+
+  // Победа — мажорная фанфара
+  win() {
+    const notes = [523, 659, 784, 659, 784, 1047]; // C E G E G C
+    notes.forEach((f, i) => this.playNote(f, 0.2, 'square', null, i * 0.15, 0.5));
+    // Аккорд в конце
+    setTimeout(() => {
+      this.playNote(523, 0.6, 'square', null, 0, 0.4);
+      this.playNote(659, 0.6, 'square', null, 0, 0.4);
+      this.playNote(784, 0.6, 'square', null, 0, 0.4);
+    }, 900);
+  },
+
+  // Фоновая музыка — 8-битная мелодия
+  startMusic() {
+    if (!this.initialized || this.musicPlaying) return;
+    this.musicPlaying = true;
+    // Мелодия: частоты нот (0 = пауза)
+    const melody = [
+      523, 0, 659, 0, 784, 0, 1047, 0,   // C E G C
+      784, 0, 659, 0, 523, 659, 784, 659, // G E C E G E
+      523, 0, 659, 0, 784, 0, 1047, 0,   // повтор
+      1047, 784, 659, 523, 659, 784, 1047, 1319 // финал
+    ];
+    const bass = [
+      131, 131, 165, 165, 196, 196, 131, 131,
+      131, 131, 165, 165, 196, 196, 131, 131,
+      131, 131, 165, 165, 196, 196, 131, 131,
+      196, 196, 165, 165, 131, 131, 165, 196
+    ];
+    const beatDuration = 0.18; // секунды на ноту
+    let step = 0;
+
+    const playBeat = () => {
+      if (!this.musicPlaying || this.muted) return;
+      const noteFreq = melody[step % melody.length];
+      const bassFreq = bass[step % bass.length];
+      if (noteFreq > 0) this.playNote(noteFreq, beatDuration * 0.8, 'square', this.musicGain, 0, 0.6);
+      if (bassFreq > 0) this.playNote(bassFreq, beatDuration * 0.9, 'triangle', this.musicGain, 0, 0.5);
+      step++;
+    };
+
+    this.musicTimer = setInterval(playBeat, beatDuration * 1000);
+  },
+
+  stopMusic() {
+    this.musicPlaying = false;
+    if (this.musicTimer) {
+      clearInterval(this.musicTimer);
+      this.musicTimer = null;
+    }
+  },
+
+  toggleMute() {
+    this.muted = !this.muted;
+    if (this.muted) {
+      this.stopMusic();
+    } else if (game.state === 'playing') {
+      this.startMusic();
+    }
+  }
+};
+
+// ============================================
+// 🎮 ИГРА
+// ============================================
+const game = {
+  state: 'menu',
+  money: 100,
+  penalties: 0,
+  complaints: 0,
+  maxComplaints: 3,
+  scrollX: 0,
+  levelLength: 6000,
+  bossDefeated: false,
+  frame: 0
+};
+
+const player = {
+  x: 100, y: GROUND_Y - 50,
+  w: 32, h: 48,
+  vx: 0, vy: 0,
+  onGround: true,
+  facing: 1,
+  walkFrame: 0,
+  invuln: 0
+};
+
+const keys = {};
+let shootCooldown = 0;
+document.addEventListener('keydown', e => {
+  // Инициализация звука при первом нажатии
+  if (!Sound.initialized) Sound.init();
+
+  keys[e.code] = true;
+
+  if (e.code === 'KeyM') {
+    Sound.toggleMute();
+  }
+
+  if (game.state === 'menu' && e.code === 'Enter') startGame();
+  if ((game.state === 'gameover' || game.state === 'win') && e.code === 'Enter') resetGame();
+});
+document.addEventListener('keyup', e => keys[e.code] = false);
+
+let coins = [];
+let enemies = [];
+let projectiles = [];
+let particles = [];
+let platforms = [];
+let boss = null;
+let bossSpawned = false;
+
+const buildings = [];
+function initBuildings() {
+  buildings.length = 0;
+  let x = 0;
+  const types = ['school', 'hospital', 'house', 'office', 'school', 'house', 'hospital', 'house'];
+  for (let i = 0; i < 25; i++) {
+    const t = types[i % types.length];
+    buildings.push({ x: x, type: t, w: 140 + (i%3)*20 });
+    x += 180 + (i%2)*40;
+  }
+  buildings.push({ x: x, type: 'duma', w: 220 });
+  x += 260;
+  buildings.push({ x: x, type: 'admin', w: 200 });
+  x += 240;
+  buildings.push({ x: x + 400, type: 'whitedom', w: 320 });
+}
+
+function spawnPlatforms() {
+  platforms = [];
+  for (let i = 0; i < 28; i++) {
+    const baseX = 350 + i * 200;
+    const height = 80 + (i % 3) * 30 + Math.random() * 30;
+    platforms.push({
+      x: baseX + (Math.random() - 0.5) * 40,
+      y: GROUND_Y - height,
+      w: 90,
+      h: 12
+    });
+  }
+}
+
+function spawnCoins() {
+  coins = [];
+  platforms.forEach(p => {
+    const count = 1 + Math.floor(Math.random() * 3);
+    for (let i = 0; i < count; i++) {
+      coins.push({
+        x: p.x + 15 + i * 25,
+        y: p.y - 20,
+        collected: false,
+        frame: Math.random() * 4
+      });
+    }
+  });
+  for (let i = 0; i < 20; i++) {
+    coins.push({
+      x: 300 + i * 280 + Math.random() * 50,
+      y: GROUND_Y - 25,
+      collected: false,
+      frame: Math.random() * 4
+    });
+  }
+}
+
+function spawnEnemies() {
+  enemies = [];
+  for (let i = 0; i < 18; i++) {
+    const type = Math.random() < 0.5 ? 'ufas' : 'complainer';
+    enemies.push({
+      x: 500 + i * 300 + Math.random() * 100,
+      y: GROUND_Y - 48,
+      w: 32, h: 48,
+      vx: (Math.random() < 0.5 ? -1 : 1) * (0.8 + Math.random() * 0.5),
+      vy: 0,
+      type: type,
+      startX: 500 + i * 300,
+      range: 80 + Math.random() * 60,
+      frame: 0,
+      alive: true,
+      onGround: true,
+      jumpTimer: Math.floor(Math.random() * 60)
+    });
+  }
+}
+
+function spawnBoss() {
+  if (bossSpawned) return;
+  bossSpawned = true;
+  boss = {
+    x: game.levelLength - 200,
+    y: GROUND_Y - 120,
+    w: 100, h: 120,
+    hp: 15,
+    maxHp: 15,
+    phase: 0,
+    attackTimer: 0,
+    hitFlash: 0,
+    alive: true
+  };
+}
+
+function startGame() {
+  game.state = 'playing';
+  game.money = 100;
+  game.penalties = 0;
+  game.complaints = 0;
+  game.scrollX = 0;
+  game.bossDefeated = false;
+  player.x = 100; player.y = GROUND_Y - 50;
+  player.vx = 0; player.vy = 0;
+  player.invuln = 0;
+  projectiles = [];
+  particles = [];
+  boss = null;
+  bossSpawned = false;
+  initBuildings();
+  spawnPlatforms();
+  spawnCoins();
+  spawnEnemies();
+  Sound.startMusic();
+}
+
+function resetGame() {
+  game.state = 'menu';
+  Sound.stopMusic();
+}
+
+function addParticle(x, y, color, count = 8) {
+  for (let i = 0; i < count; i++) {
+    particles.push({
+      x, y,
+      vx: (Math.random() - 0.5) * 4,
+      vy: (Math.random() - 0.5) * 4 - 2,
+      life: 30,
+      color
+    });
+  }
+}
+
+function drawBuilding(b) {
+  const sx = b.x - game.scrollX * 0.6;
+  if (sx > W + 100 || sx + b.w < -100) return;
+  ctx.save();
+  if (b.type === 'school') {
+    ctx.fillStyle = '#d4a574';
+    ctx.fillRect(sx, GROUND_Y - 140, b.w, 140);
+    ctx.fillStyle = '#8b6f47';
+    ctx.fillRect(sx, GROUND_Y - 150, b.w, 12);
+    ctx.fillStyle = '#a0522d';
+    ctx.beginPath();
+    ctx.moveTo(sx, GROUND_Y - 150);
+    ctx.lineTo(sx + b.w/2, GROUND_Y - 180);
+    ctx.lineTo(sx + b.w, GROUND_Y - 150);
+    ctx.fill();
+    ctx.fillStyle = '#87ceeb';
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 2; j++)
+      ctx.fillRect(sx + 15 + i*30, GROUND_Y - 120 + j*50, 18, 25);
+    ctx.fillStyle = '#5c3317';
+    ctx.fillRect(sx + b.w/2 - 15, GROUND_Y - 60, 30, 60);
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(sx + 10, GROUND_Y - 170, 60, 15);
+    ctx.fillStyle = '#000';
+    ctx.font = '10px monospace';
+    ctx.fillText('ШКОЛА', sx + 15, GROUND_Y - 159);
+  } else if (b.type === 'hospital') {
+    ctx.fillStyle = '#f5f5f5';
+    ctx.fillRect(sx, GROUND_Y - 160, b.w, 160);
+    ctx.fillStyle = '#ddd';
+    ctx.fillRect(sx, GROUND_Y - 165, b.w, 8);
+    ctx.fillStyle = '#e63946';
+    ctx.fillRect(sx + b.w/2 - 20, GROUND_Y - 140, 40, 10);
+    ctx.fillRect(sx + b.w/2 - 5, GROUND_Y - 155, 10, 40);
+    ctx.fillStyle = '#a8dadc';
+    for (let i = 0; i < 5; i++) for (let j = 0; j < 3; j++)
+      ctx.fillRect(sx + 10 + i*25, GROUND_Y - 100 + j*30, 15, 20);
+    ctx.fillStyle = '#000';
+    ctx.font = '9px monospace';
+    ctx.fillText('БОЛЬНИЦА', sx + b.w/2 - 30, GROUND_Y - 168);
+  } else if (b.type === 'house') {
+    ctx.fillStyle = '#b08968';
+    ctx.fillRect(sx, GROUND_Y - 130, b.w, 130);
+    ctx.fillStyle = '#6d4c3d';
+    ctx.fillRect(sx, GROUND_Y - 138, b.w, 10);
+    ctx.fillStyle = '#87ceeb';
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++)
+      ctx.fillRect(sx + 15 + i*40, GROUND_Y - 115 + j*35, 22, 25);
+    ctx.fillStyle = '#3e2723';
+    ctx.fillRect(sx + b.w/2 - 12, GROUND_Y - 50, 24, 50);
+  } else if (b.type === 'office') {
+    ctx.fillStyle = '#6c7a89';
+    ctx.fillRect(sx, GROUND_Y - 170, b.w, 170);
+    ctx.fillStyle = '#4a5568';
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++)
+      ctx.fillRect(sx + 10 + i*32, GROUND_Y - 160 + j*38, 22, 28);
+  } else if (b.type === 'duma') {
+    ctx.fillStyle = '#e8d5b7';
+    ctx.fillRect(sx, GROUND_Y - 180, b.w, 180);
+    ctx.fillStyle = '#fff';
+    for (let i = 0; i < 6; i++)
+      ctx.fillRect(sx + 15 + i*35, GROUND_Y - 140, 12, 100);
+    ctx.fillStyle = '#d4a574';
+    ctx.beginPath();
+    ctx.moveTo(sx, GROUND_Y - 140);
+    ctx.lineTo(sx + b.w/2, GROUND_Y - 180);
+    ctx.lineTo(sx + b.w, GROUND_Y - 140);
+    ctx.fill();
+    ctx.fillStyle = '#c9a227';
+    ctx.fillRect(sx + b.w/2 - 15, GROUND_Y - 165, 30, 20);
+    ctx.fillStyle = '#aaa';
+    ctx.fillRect(sx - 10, GROUND_Y - 15, b.w + 20, 15);
+    ctx.fillStyle = '#000';
+    ctx.font = 'bold 11px monospace';
+    ctx.fillText('ЗАК.ДУМА', sx + b.w/2 - 35, GROUND_Y - 185);
+  } else if (b.type === 'admin') {
+    ctx.fillStyle = '#d4a574';
+    ctx.fillRect(sx, GROUND_Y - 160, b.w, 160);
+    ctx.fillStyle = '#8b6f47';
+    ctx.fillRect(sx, GROUND_Y - 170, b.w, 12);
+    ctx.fillStyle = '#333';
+    ctx.fillRect(sx + b.w/2 - 2, GROUND_Y - 210, 3, 50);
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(sx + b.w/2 + 1, GROUND_Y - 210, 25, 7);
+    ctx.fillStyle = '#0039a6';
+    ctx.fillRect(sx + b.w/2 + 1, GROUND_Y - 203, 25, 7);
+    ctx.fillStyle = '#d52b1e';
+    ctx.fillRect(sx + b.w/2 + 1, GROUND_Y - 196, 25, 7);
+    ctx.fillStyle = '#87ceeb';
+    for (let i = 0; i < 5; i++) for (let j = 0; j < 3; j++)
+      ctx.fillRect(sx + 15 + i*35, GROUND_Y - 140 + j*40, 22, 28);
+    ctx.fillStyle = '#000';
+    ctx.font = 'bold 10px monospace';
+    ctx.fillText('АДМИНИСТРАЦИЯ', sx + 20, GROUND_Y - 175);
+  } else if (b.type === 'whitedom') {
+    ctx.fillStyle = '#f8f8f8';
+    ctx.fillRect(sx, GROUND_Y - 220, b.w, 220);
+    ctx.fillStyle = '#e0e0e0';
+    ctx.fillRect(sx + b.w - 20, GROUND_Y - 220, 20, 220);
+    ctx.fillStyle = '#fff';
+    for (let i = 0; i < 8; i++)
+      ctx.fillRect(sx + 20 + i*38, GROUND_Y - 180, 14, 140);
+    ctx.fillStyle = '#ccc';
+    ctx.fillRect(sx - 10, GROUND_Y - 190, b.w + 20, 15);
+    ctx.fillRect(sx - 10, GROUND_Y - 50, b.w + 20, 10);
+    ctx.fillStyle = '#333';
+    ctx.fillRect(sx + b.w/2 - 2, GROUND_Y - 260, 3, 50);
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(sx + b.w/2 + 1, GROUND_Y - 260, 35, 22);
+    ctx.fillStyle = '#0039a6';
+    ctx.fillRect(sx + b.w/2 + 1, GROUND_Y - 260, 35, 11);
+    ctx.fillStyle = '#c9a227';
+    ctx.beginPath();
+    ctx.arc(sx + b.w/2, GROUND_Y - 130, 18, 0, Math.PI*2);
+    ctx.fill();
+    ctx.fillStyle = '#a8dadc';
+    for (let i = 0; i < 7; i++) for (let j = 0; j < 2; j++)
+      ctx.fillRect(sx + 25 + i*40, GROUND_Y - 170 + j*60, 20, 30);
+    ctx.fillStyle = '#999';
+    for (let i = 0; i < 3; i++)
+      ctx.fillRect(sx - 10 - i*5, GROUND_Y - 10 + i*5, b.w + 20 + i*10, 5);
+    ctx.fillStyle = '#000';
+    ctx.font = 'bold 12px monospace';
+    ctx.fillText('ПРАВИТЕЛЬСТВО', sx + b.w/2 - 55, GROUND_Y - 225);
+    ctx.fillText('ХАБАРОВСКОГО КРАЯ', sx + b.w/2 - 65, GROUND_Y - 210);
+  }
+  ctx.restore();
+}
+
+function drawAmur() {
+  const sx = -game.scrollX * 0.3;
+  const grad = ctx.createLinearGradient(0, GROUND_Y - 30, 0, GROUND_Y);
+  grad.addColorStop(0, '#2a6f97');
+  grad.addColorStop(1, '#1e4d6b');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, GROUND_Y - 25, W, 25);
+  ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+  ctx.lineWidth = 1;
+  for (let i = 0; i < 20; i++) {
+    const wx = (i * 50 + game.frame * 0.5 + sx) % (W + 100) - 50;
+    ctx.beginPath();
+    ctx.moveTo(wx, GROUND_Y - 15);
+    ctx.quadraticCurveTo(wx + 10, GROUND_Y - 18, wx + 20, GROUND_Y - 15);
+    ctx.stroke();
+  }
+  ctx.fillStyle = 'rgba(255,255,255,0.3)';
+  ctx.font = 'italic 10px serif';
+  ctx.fillText('р. Амур', W - 70, GROUND_Y - 8);
+}
+
+function drawGround() {
+  ctx.fillStyle = '#3d5a3d';
+  ctx.fillRect(0, GROUND_Y, W, H - GROUND_Y);
+  ctx.fillStyle = '#2d4a2d';
+  ctx.fillRect(0, GROUND_Y, W, 4);
+  ctx.fillStyle = '#888';
+  ctx.fillRect(0, GROUND_Y, W, 20);
+  ctx.strokeStyle = '#666';
+  ctx.lineWidth = 1;
+  const offset = -game.scrollX % 40;
+  for (let i = -1; i < W/40 + 1; i++) {
+    ctx.beginPath();
+    ctx.moveTo(i * 40 + offset, GROUND_Y);
+    ctx.lineTo(i * 40 + offset, GROUND_Y + 20);
+    ctx.stroke();
+  }
+}
+
+function drawSky() {
+  const grad = ctx.createLinearGradient(0, 0, 0, GROUND_Y);
+  grad.addColorStop(0, '#87ceeb');
+  grad.addColorStop(1, '#c9e4f0');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, GROUND_Y);
+  ctx.fillStyle = 'rgba(255,255,255,0.8)';
+  for (let i = 0; i < 5; i++) {
+    const cx = ((i * 200 - game.scrollX * 0.2) % (W + 200)) - 100;
+    const cy = 40 + i * 20;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 18, 0, Math.PI*2);
+    ctx.arc(cx + 18, cy, 22, 0, Math.PI*2);
+    ctx.arc(cx + 40, cy, 18, 0, Math.PI*2);
+    ctx.fill();
+  }
+}
+
+function drawPlatform(p) {
+  const x = p.x - game.scrollX;
+  if (x > W + 10 || x + p.w < -10) return;
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  ctx.fillRect(x + 2, p.y + p.h, p.w, 3);
+  ctx.fillStyle = '#8b5a2b';
+  ctx.fillRect(x, p.y, p.w, p.h);
+  ctx.fillStyle = '#a0714f';
+  ctx.fillRect(x, p.y, p.w, 3);
+  ctx.fillStyle = '#6b4423';
+  ctx.fillRect(x, p.y + p.h - 2, p.w, 2);
+  ctx.strokeStyle = '#5c3317';
+  ctx.lineWidth = 1;
+  for (let i = 1; i < 4; i++) {
+    ctx.beginPath();
+    ctx.moveTo(x + i * (p.w / 4), p.y);
+    ctx.lineTo(x + i * (p.w / 4), p.y + p.h);
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#ccc';
+  ctx.fillRect(x + 4, p.y + 4, 2, 2);
+  ctx.fillRect(x + p.w - 6, p.y + 4, 2, 2);
+}
+
+function drawPlayer() {
+  if (player.invuln > 0 && Math.floor(player.invuln / 4) % 2) return;
+  const x = player.x - game.scrollX;
+  const y = player.y;
+  const f = player.facing;
+  ctx.save();
+  if (f < 0) {
+    ctx.translate(x + player.w, y);
+    ctx.scale(-1, 1);
+  } else {
+    ctx.translate(x, y);
+  }
+  ctx.fillStyle = '#1a1a2e';
+  ctx.fillRect(6, 18, 20, 22);
+  ctx.fillStyle = '#f4c2a1';
+  ctx.fillRect(10, 4, 14, 14);
+  ctx.fillStyle = '#3d2817';
+  ctx.fillRect(10, 4, 14, 5);
+  ctx.fillStyle = '#c1121f';
+  ctx.fillRect(14, 18, 4, 10);
+  ctx.fillStyle = '#5c3317';
+  ctx.fillRect(22, 28, 8, 10);
+  ctx.fillStyle = '#000';
+  const walkOffset = player.onGround ? Math.sin(player.walkFrame * 0.3) * 3 : 0;
+  ctx.fillRect(8, 40, 6, 8 + walkOffset);
+  ctx.fillRect(18, 40, 6, 8 - walkOffset);
+  ctx.fillStyle = '#2d1810';
+  ctx.fillRect(6, 46 + walkOffset, 10, 3);
+  ctx.fillRect(16, 46 - walkOffset, 10, 3);
+  ctx.restore();
+}
+
+function drawEnemy(e) {
+  if (!e.alive) return;
+  const x = e.x - game.scrollX;
+  const y = e.y;
+  if (x < -50 || x > W + 50) return;
+  ctx.save();
+  ctx.translate(x, y);
+  if (e.type === 'ufas') {
+    ctx.fillStyle = '#2c3e50';
+    ctx.fillRect(6, 18, 20, 22);
+    ctx.fillStyle = '#f4c2a1';
+    ctx.fillRect(10, 4, 14, 14);
+    ctx.fillStyle = '#000';
+    ctx.fillRect(12, 9, 4, 3);
+    ctx.fillRect(18, 9, 4, 3);
+    ctx.fillRect(16, 10, 2, 1);
+    ctx.fillRect(13, 14, 8, 2);
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(-8, 20, 30, 16);
+    ctx.strokeStyle = '#c1121f';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(-8, 20, 30, 16);
+    ctx.fillStyle = '#c1121f';
+    ctx.font = 'bold 11px monospace';
+    ctx.fillText('УФАС', -5, 32);
+    ctx.fillStyle = '#000';
+    ctx.fillRect(8, 40, 6, 8);
+    ctx.fillRect(18, 40, 6, 8);
+  } else {
+    ctx.fillStyle = '#8b4513';
+    ctx.fillRect(6, 18, 20, 22);
+    ctx.fillStyle = '#f4c2a1';
+    ctx.fillRect(10, 4, 14, 14);
+    ctx.fillStyle = '#5c3317';
+    ctx.fillRect(10, 4, 14, 4);
+    ctx.fillStyle = '#000';
+    ctx.fillRect(14, 14, 6, 2);
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(-6, 20, 28, 16);
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(-6, 20, 28, 16);
+    ctx.fillStyle = '#c1121f';
+    ctx.font = 'bold 10px monospace';
+    ctx.fillText('ЖАЛ', -3, 32);
+    ctx.fillStyle = '#3d2817';
+    ctx.fillRect(8, 40, 6, 8);
+    ctx.fillRect(18, 40, 6, 8);
+  }
+  ctx.restore();
+}
+
+function drawCoin(c) {
+  if (c.collected) return;
+  const x = c.x - game.scrollX;
+  if (x < -20 || x > W + 20) return;
+  const y = c.y;
+  const frame = Math.floor((game.frame + c.frame * 10) / 8) % 4;
+  const widths = [14, 10, 4, 10];
+  const w = widths[frame];
+  ctx.fillStyle = '#ffd700';
+  ctx.fillRect(x - w/2, y - 7, w, 14);
+  ctx.fillStyle = '#ffed4e';
+  ctx.fillRect(x - w/2 + 2, y - 5, Math.max(1, w - 4), 3);
+  if (w > 6) {
+    ctx.fillStyle = '#b8860b';
+    ctx.font = 'bold 10px monospace';
+    ctx.fillText('₽', x - 4, y + 4);
+  }
+}
+
+function drawProjectile(p) {
+  const x = p.x - game.scrollX;
+  ctx.save();
+  ctx.translate(x, p.y);
+  ctx.rotate(p.rot);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(-10, -7, 20, 14);
+  ctx.strokeStyle = '#000';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(-10, -7, 20, 14);
+  ctx.fillStyle = '#333';
+  ctx.fillRect(-8, -4, 16, 1);
+  ctx.fillRect(-8, -1, 14, 1);
+  ctx.fillRect(-8, 2, 16, 1);
+  ctx.fillRect(-8, 5, 10, 1);
+  ctx.fillStyle = '#c1121f';
+  ctx.beginPath();
+  ctx.arc(5, 3, 3, 0, Math.PI*2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawBoss() {
+  if (!boss || !boss.alive) return;
+  const x = boss.x - game.scrollX;
+  const y = boss.y;
+  ctx.save();
+  if (boss.hitFlash > 0) ctx.globalAlpha = 0.5 + Math.sin(boss.hitFlash) * 0.5;
+  ctx.translate(x, y);
+  ctx.fillStyle = '#5c3317';
+  ctx.fillRect(0, 80, 100, 40);
+  ctx.fillStyle = '#3d2817';
+  ctx.fillRect(0, 80, 100, 5);
+  ctx.fillStyle = '#1a1a2e';
+  ctx.fillRect(20, 30, 60, 55);
+  ctx.fillStyle = '#f4c2a1';
+  ctx.fillRect(35, 0, 30, 30);
+  ctx.fillStyle = '#f4c2a1';
+  ctx.fillRect(38, -2, 24, 8);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(40, 10, 8, 5);
+  ctx.fillRect(52, 10, 8, 5);
+  ctx.fillRect(48, 12, 4, 1);
+  ctx.fillRect(42, 22, 16, 3);
+  ctx.fillStyle = '#c1121f';
+  ctx.fillRect(46, 30, 8, 30);
+  ctx.fillStyle = '#c9a227';
+  ctx.fillRect(10, 70, 20, 12);
+  ctx.fillRect(70, 70, 20, 12);
+  ctx.fillStyle = '#8b0000';
+  ctx.fillRect(40, 70, 20, 12);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(5, 88, 90, 22);
+  ctx.strokeStyle = '#000';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(5, 88, 90, 22);
+  ctx.fillStyle = '#000';
+  ctx.font = 'bold 10px monospace';
+  ctx.fillText('КОМИТЕТ', 18, 99);
+  ctx.fillText('ГОСЗАКАЗА', 14, 108);
+  ctx.restore();
+  ctx.fillStyle = '#000';
+  ctx.fillRect(x, y - 15, 100, 8);
+  ctx.fillStyle = '#c1121f';
+  ctx.fillRect(x + 1, y - 14, 98 * (boss.hp / boss.maxHp), 6);
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 10px monospace';
+  ctx.fillText('БОСС: КОМИТЕТ ГОСЗАКАЗА', x - 20, y - 20);
+}
+
+function checkPlatformCollision() {
+  let landed = false;
+  platforms.forEach(plat => {
+    const prevBottom = player.y + player.h - player.vy;
+    const currBottom = player.y + player.h;
+    if (player.vy >= 0 &&
+        player.x + player.w > plat.x + 2 && player.x < plat.x + plat.w - 2 &&
+        prevBottom <= plat.y + 1 &&
+        currBottom >= plat.y) {
+      player.y = plat.y - player.h;
+      player.vy = 0;
+      player.onGround = true;
+      landed = true;
+    }
+  });
+  return landed;
+}
+
+function update() {
+  game.frame++;
+  if (game.state !== 'playing') return;
+
+  if (keys['ArrowLeft'] || keys['KeyA']) {
+    player.vx = -4;
+    player.facing = -1;
+    player.walkFrame++;
+  } else if (keys['ArrowRight'] || keys['KeyD']) {
+    player.vx = 4;
+    player.facing = 1;
+    player.walkFrame++;
+  } else {
+    player.vx = 0;
+  }
+
+  if ((keys['Space'] || keys['ArrowUp'] || keys['KeyW']) && player.onGround) {
+    player.vy = -12;
+    player.onGround = false;
+    Sound.jump();
+  }
+
+  if (keys['KeyZ'] && shootCooldown <= 0) {
+    projectiles.push({
+      x: player.x + (player.facing > 0 ? player.w : 0),
+      y: player.y + 20,
+      vx: player.facing * 8,
+      vy: 0,
+      rot: 0,
+      life: 60
+    });
+    shootCooldown = 20;
+    Sound.shoot();
+  }
+  if (shootCooldown > 0) shootCooldown--;
+
+  player.vy += GRAVITY;
+  player.x += player.vx;
+  player.y += player.vy;
+
+  player.onGround = false;
+  checkPlatformCollision();
+
+  if (player.y >= GROUND_Y - player.h) {
+    player.y = GROUND_Y - player.h;
+    player.vy = 0;
+    player.onGround = true;
+  }
+
+  if (player.x < 0) player.x = 0;
+  if (player.x > game.levelLength) player.x = game.levelLength;
+
+  const targetScroll = player.x - W / 3;
+  game.scrollX += (targetScroll - game.scrollX) * 0.1;
+  if (game.scrollX < 0) game.scrollX = 0;
+  if (game.scrollX > game.levelLength - W) game.scrollX = game.levelLength - W;
+
+  if (player.invuln > 0) player.invuln--;
+
+  coins.forEach(c => {
+    if (c.collected) return;
+    if (Math.abs(player.x + player.w/2 - c.x) < 20 && Math.abs(player.y + player.h/2 - c.y) < 25) {
+      c.collected = true;
+      game.money += 10;
+      addParticle(c.x, c.y, '#ffd700', 6);
+      Sound.coin();
+    }
+  });
+
+  enemies.forEach(e => {
+    if (!e.alive) return;
+    e.x += e.vx;
+    if (Math.abs(e.x - e.startX) > e.range) e.vx *= -1;
+    e.frame++;
+
+    if (e.type === 'ufas') {
+      if (!e.onGround) {
+        e.vy += GRAVITY;
+        e.y += e.vy;
+        if (e.y >= GROUND_Y - e.h) {
+          e.y = GROUND_Y - e.h;
+          e.vy = 0;
+          e.onGround = true;
+        }
+      } else {
+        e.jumpTimer++;
+        if (e.jumpTimer > 70 + Math.random() * 50) {
+          e.vy = -10;
+          e.onGround = false;
+          e.jumpTimer = 0;
+        }
+      }
+    }
+
+    const playerBottom = player.y + player.h;
+    const horizontalOverlap = player.x < e.x + e.w && player.x + player.w > e.x;
+    const stomping = player.vy > 0 && playerBottom <= e.y + 15 && playerBottom >= e.y - 5;
+
+    if (horizontalOverlap && stomping) {
+      e.alive = false;
+      player.vy = -10;
+      game.money += 15;
+      addParticle(e.x + e.w/2, e.y + e.h/2, e.type === 'ufas' ? '#ff0000' : '#ff6600', 12);
+      Sound.stomp();
+      return;
+    }
+
+    if (player.invuln <= 0 && horizontalOverlap &&
+        player.y < e.y + e.h && player.y + player.h > e.y) {
+      if (e.type === 'ufas') {
+        game.penalties += 25;
+        game.money -= 25;
+        player.invuln = 60;
+        addParticle(player.x + player.w/2, player.y + player.h/2, '#ff0000', 10);
+        Sound.hurt();
+      } else {
+        game.complaints++;
+        player.invuln = 60;
+        addParticle(player.x + player.w/2, player.y + player.h/2, '#ff6600', 10);
+        Sound.complaint();
+        if (game.complaints >= game.maxComplaints) {
+          game.state = 'gameover';
+          Sound.stopMusic();
+          Sound.gameOver();
+        }
+      }
+    }
+  });
+
+  projectiles.forEach(p => {
+    p.x += p.vx;
+    p.rot += 0.3;
+    p.life--;
+
+    enemies.forEach(e => {
+      if (!e.alive) return;
+      if (Math.abs(p.x - (e.x + e.w/2)) < 20 && Math.abs(p.y - (e.y + e.h/2)) < 30) {
+        if (e.type === 'ufas') {
+          e.alive = false;
+          p.life = 0;
+          addParticle(e.x + e.w/2, e.y + e.h/2, '#ff0000', 12);
+          game.money += 15;
+          Sound.hit();
+        }
+      }
+    });
+
+    if (boss && boss.alive) {
+      if (p.x > boss.x && p.x < boss.x + boss.w &&
+          p.y > boss.y && p.y < boss.y + boss.h) {
+        boss.hp--;
+        boss.hitFlash = 20;
+        p.life = 0;
+        addParticle(p.x, p.y, '#ff0000', 8);
+        Sound.bossHit();
+        if (boss.hp <= 0) {
+          boss.alive = false;
+          game.bossDefeated = true;
+          addParticle(boss.x + boss.w/2, boss.y + boss.h/2, '#ffd700', 40);
+          Sound.stopMusic();
+          Sound.bossDeath();
+          setTimeout(() => {
+            game.state = 'win';
+            Sound.win();
+          }, 2000);
+        }
+      }
+    }
+  });
+  projectiles = projectiles.filter(p => p.life > 0);
+
+  if (boss && boss.alive) {
+    boss.attackTimer++;
+    if (boss.hitFlash > 0) boss.hitFlash--;
+    if (boss.attackTimer > 90) {
+      boss.attackTimer = 0;
+      enemies.push({
+        x: boss.x,
+        y: boss.y + 40,
+        w: 24, h: 24,
+        vx: -5,
+        vy: 0,
+        type: 'ufas',
+        startX: boss.x - 500,
+        range: 1000,
+        frame: 0,
+        alive: true,
+        onGround: true,
+        jumpTimer: 0,
+        isProjectile: true
+      });
+    }
+  }
+
+  if (player.x > game.levelLength - 600 && !bossSpawned) {
+    spawnBoss();
+  }
+
+  particles.forEach(p => {
+    p.x += p.vx;
+    p.y += p.vy;
+    p.vy += 0.2;
+    p.life--;
+  });
+  particles = particles.filter(p => p.life > 0);
+
+  if (game.money <= 0) {
+    game.state = 'gameover';
+    Sound.stopMusic();
+    Sound.gameOver();
+  }
+}
+
+function draw() {
+  drawSky();
+  ctx.fillStyle = '#7a9e7a';
+  for (let i = 0; i < 10; i++) {
+    const mx = i * 200 - (game.scrollX * 0.2) % 200;
+    ctx.beginPath();
+    ctx.arc(mx, GROUND_Y - 20, 80, Math.PI, 0);
+    ctx.fill();
+  }
+  buildings.forEach(drawBuilding);
+  drawAmur();
+  drawGround();
+  platforms.forEach(drawPlatform);
+  coins.forEach(drawCoin);
+  enemies.forEach(drawEnemy);
+  drawBoss();
+  drawPlayer();
+  projectiles.forEach(drawProjectile);
+  particles.forEach(p => {
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x - game.scrollX, p.y, 3, 3);
+  });
+  drawUI();
+  if (game.state === 'menu') drawMenu();
+  if (game.state === 'gameover') drawGameOver();
+  if (game.state === 'win') drawWin();
+}
+
+function drawUI() {
+  ctx.fillStyle = 'rgba(0,0,0,0.7)';
+  ctx.fillRect(0, 0, W, 40);
+  ctx.font = 'bold 14px monospace';
+  ctx.fillStyle = '#ffd700';
+  ctx.fillText('💰 ' + game.money + ' ₽', 20, 25);
+  ctx.fillStyle = '#ff6b6b';
+  ctx.fillText('⚠ ШТРАФЫ: ' + game.penalties, 180, 25);
+  ctx.fillStyle = '#ffa500';
+  let complaintText = '📋 ЖАЛОБЫ: ';
+  for (let i = 0; i < game.maxComplaints; i++)
+    complaintText += i < game.complaints ? '✖ ' : '○ ';
+  ctx.fillText(complaintText, 400, 25);
+  // Индикатор звука
+  ctx.fillStyle = Sound.muted ? '#666' : '#4ade80';
+  ctx.font = 'bold 12px monospace';
+  ctx.fillText(Sound.muted ? '🔇 MUTE' : '🔊 [M]', 720, 55);
+  const progress = Math.min(1, player.x / game.levelLength);
+  ctx.fillStyle = '#333';
+  ctx.fillRect(620, 15, 160, 12);
+  ctx.fillStyle = '#4ade80';
+  ctx.fillRect(620, 15, 160 * progress, 12);
+  ctx.strokeStyle = '#fff';
+  ctx.strokeRect(620, 15, 160, 12);
+  ctx.fillStyle = '#fff';
+  ctx.font = '10px monospace';
+  ctx.fillText('ПУТЬ К БОССУ', 645, 10);
+}
+
+function drawMenu() {
+  ctx.fillStyle = 'rgba(0,0,0,0.85)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffd700';
+  ctx.font = 'bold 32px monospace';
+  ctx.fillText('★ ГОСЗАКУПКИ ★', W/2, 100);
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 20px monospace';
+  ctx.fillText('ХАБАРОВСКОГО КРАЯ', W/2, 135);
+  ctx.font = '14px monospace';
+  ctx.fillStyle = '#aaa';
+  ctx.fillText('Собирай монеты на полочках', W/2, 190);
+  ctx.fillText('УФАС — убей документом или прыжком сверху', W/2, 210);
+  ctx.fillText('Жалобщики — ТОЛЬКО прыжком сверху!', W/2, 230);
+  ctx.fillText('Победи БОССА — Комитет Госзаказа!', W/2, 255);
+  ctx.fillStyle = '#ffd700';
+  ctx.font = 'bold 16px monospace';
+  if (Math.floor(game.frame / 30) % 2)
+    ctx.fillText('НАЖМИ ENTER ДЛЯ СТАРТА', W/2, 320);
+  ctx.fillStyle = '#888';
+  ctx.font = '12px monospace';
+  ctx.fillText('← → — движение | ПРОБЕЛ — прыжок | Z — документ | M — звук', W/2, 380);
+  ctx.textAlign = 'left';
+}
+
+function drawGameOver() {
+  ctx.fillStyle = 'rgba(139, 0, 0, 0.85)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 40px monospace';
+  ctx.fillText('КОНТРАКТ РАСТОРГНУТ', W/2, 150);
+  ctx.font = '18px monospace';
+  ctx.fillStyle = '#ffd700';
+  if (game.complaints >= game.maxComplaints)
+    ctx.fillText('Слишком много жалоб!', W/2, 220);
+  else
+    ctx.fillText('Деньги закончились', W/2, 220);
+  ctx.fillStyle = '#fff';
+  ctx.font = '14px monospace';
+  ctx.fillText('Штрафов: ' + game.penalties, W/2, 270);
+  ctx.fillText('Жалоб: ' + game.complaints, W/2, 295);
+  if (Math.floor(game.frame / 30) % 2) {
+    ctx.fillStyle = '#ffd700';
+    ctx.font = 'bold 16px monospace';
+    ctx.fillText('НАЖМИ ENTER ДЛЯ РЕСТАРТА', W/2, 380);
+  }
+  ctx.textAlign = 'left';
+}
+
+function drawWin() {
+  ctx.fillStyle = 'rgba(0, 100, 0, 0.85)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffd700';
+  ctx.font = 'bold 40px monospace';
+  ctx.fillText('★ ПОБЕДА! ★', W/2, 130);
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 20px monospace';
+  ctx.fillText('КОНТРАКТ ПОДПИСАН!', W/2, 180);
+  ctx.font = '16px monospace';
+  ctx.fillText('Комитет Госзаказа повержен', W/2, 220);
+  ctx.fillText('Бюджет Хабаровского края ОСВОЕН', W/2, 245);
+  ctx.fillStyle = '#ffd700';
+  ctx.font = 'bold 18px monospace';
+  ctx.fillText('ИТОГО: ' + game.money + ' ₽', W/2, 295);
+  if (Math.floor(game.frame / 30) % 2) {
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 14px monospace';
+    ctx.fillText('НАЖМИ ENTER', W/2, 380);
+  }
+  ctx.textAlign = 'left';
+}
+
+function loop() {
+  update();
+  draw();
+  requestAnimationFrame(loop);
+}
+
+initBuildings();
+loop();
+</script>
+</body>
+</html>
